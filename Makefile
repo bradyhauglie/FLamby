@@ -6,16 +6,16 @@ CONDAPATH = $$(conda info --base)
 enable ?= all_extra
 install:
 	conda env create -f environment.yml
-	${CONDAPATH}/envs/flamby/bin/pip install -e .[${enable}]
+	SKLEARN_ALLOW_DEPRECATED_SKLEARN_PACKAGE_INSTALL=True ${CONDAPATH}/envs/flamby/bin/pip install -e .[${enable}]
 
 install-mac:
 	conda env create -f environment.yml
 	conda install nomkl
-	${CONDAPATH}/envs/flamby/bin/pip install -e .[${enable}]
+	SKLEARN_ALLOW_DEPRECATED_SKLEARN_PACKAGE_INSTALL=True ${CONDAPATH}/envs/flamby/bin/pip install -e .[${enable}]
 
 update:
 	conda env update --prune -f environment.yml
-	${CONDAPATH}/envs/flamby/bin/pip install -U .[${enable}]
+	SKLEARN_ALLOW_DEPRECATED_SKLEARN_PACKAGE_INSTALL=True ${CONDAPATH}/envs/flamby/bin/pip install -U .[${enable}]
 
 clean:
 	conda env remove --name flamby
