@@ -180,7 +180,7 @@ class TcgaBrcaDataset(PersonalizedDatasetWrapper):
         
         return [
             torch.utils.data.DataLoader(
-                self.FedTcgaBrca(center=i, train=True, pooled=False, debug=self.debug),
+                self.FedTcgaBrca(center=i, train=True, pooled=False),
                 batch_size=self.batch_size,
                 shuffle=True,
                 num_workers=0
@@ -195,7 +195,7 @@ class TcgaBrcaDataset(PersonalizedDatasetWrapper):
         
         return [
             torch.utils.data.DataLoader(
-                self.FedTcgaBrca(center=i, train=False, pooled=False, debug=self.debug),
+                self.FedTcgaBrca(center=i, train=False, pooled=False),
                 batch_size=self.batch_size,
                 shuffle=False,
                 num_workers=0
@@ -209,7 +209,7 @@ class TcgaBrcaDataset(PersonalizedDatasetWrapper):
             raise RuntimeError("TCGA-BRCA dataset not available")
         
         return torch.utils.data.DataLoader(
-            self.FedTcgaBrca(train=False, pooled=True, debug=self.debug),
+            self.FedTcgaBrca(train=False, pooled=True),
             batch_size=self.batch_size,
             shuffle=False,
             num_workers=0

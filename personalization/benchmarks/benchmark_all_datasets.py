@@ -11,6 +11,7 @@ Usage:
 
 import json
 import torch
+import numpy as np
 import argparse
 import logging
 from datetime import datetime
@@ -110,67 +111,80 @@ def run_dataset_benchmark(
         else:
             raise ValueError(f"Unknown dataset: {dataset_name}")
         
-        # Initialize FedBN strategy
+        # Initialize FedBN strategy using the HybridFedAvg runner (no divergence weighting)
         strategy = HybridFedAvg(
+            training_dataloaders=train_loaders,
             model=model,
-            loss_fn=loss_fn,
-            device=device,
-            server_step_size=1.0,
+            loss=loss_fn,
+            optimizer_class=torch.optim.SGD,
+            learning_rate=0.01,
             num_updates=5,
-            use_divergence_weighting=False,  # No divergence weighting for FedBN
+            nrounds=num_rounds,
+            use_divergence_weighting=False,
+            divergence_metric="l2",
+            device=device,
         )
-        
-        # Train
-        loss_history = []
-        final_metrics = {}
-        
-        for round_idx in range(num_rounds):
-            logger.info(f"  Round {round_idx + 1}/{num_rounds}")
-            
-            # Local training on each client
-            for client_id in range(num_clients_actual):
-                strategy.client_id = client_id
-                strategy.local_train(train_loaders[client_id])
-            
-            # Aggregate models
-            strategy.aggregate_models(num_clients_actual)
-            
-            # Evaluation
-            model.eval()
+
+        # Run federated training (strategy.run() handles local training + aggregation)
+        try:
+            global_model, strategy_metrics = strategy.run()
+
+            # Evaluate final global model on pooled test loader
+            global_model.eval()
             with torch.no_grad():
                 all_preds = []
                 all_targets = []
                 batch_losses = []
-                
                 for batch_x, batch_y in pooled_test_loader:
                     batch_x = batch_x.to(device)
                     batch_y = batch_y.to(device)
-                    
-                    preds = model(batch_x)
+                    preds = global_model(batch_x)
                     loss = loss_fn(preds, batch_y)
-                    
                     batch_losses.append(loss.item())
                     all_preds.append(preds.cpu())
                     all_targets.append(batch_y.cpu())
-                
-                avg_loss = sum(batch_losses) / len(batch_losses)
-                loss_history.append(avg_loss)
-                logger.info(f"    Loss: {avg_loss:.4f}")
-        
-        # Compute final metrics
-        all_preds = torch.cat(all_preds)
-        all_targets = torch.cat(all_targets)
-        final_metrics = metric_fn(all_preds, all_targets)
-        
-        results["strategies"]["fedbn"] = {
-            "loss_history": loss_history,
-            "final_loss": loss_history[-1],
-            "mean_loss": sum(loss_history) / len(loss_history),
-            "metrics": final_metrics,
-            "status": "✓ Success"
-        }
-        
-        logger.info(f"  ✓ FedBN completed - Final loss: {loss_history[-1]:.4f}")
+
+                avg_loss = sum(batch_losses) / max(1, len(batch_losses))
+
+            # Convert tensors to numpy for dataset metric function
+            preds_np = torch.cat(all_preds).detach().cpu().numpy()
+            targets_np = torch.cat(all_targets).detach().cpu().numpy()
+            final_metrics = metric_fn(targets_np, preds_np) if all_preds else {}
+
+            # Evaluate per-client metrics
+            per_client_metrics = {}
+            global_model.eval()
+            with torch.no_grad():
+                for client_id in range(num_clients_actual):
+                    client_preds = []
+                    client_targets = []
+                    for batch_x, batch_y in test_loaders[client_id]:
+                        batch_x = batch_x.to(device)
+                        batch_y = batch_y.to(device)
+                        preds = global_model(batch_x)
+                        client_preds.append(preds.cpu().numpy())
+                        client_targets.append(batch_y.cpu().numpy())
+                    
+                    if client_preds:
+                        client_preds_np = np.concatenate(client_preds, axis=0)
+                        client_targets_np = np.concatenate(client_targets, axis=0)
+                        client_metric = metric_fn(client_targets_np, client_preds_np)
+                        per_client_metrics[client_id] = client_metric
+
+            results["strategies"]["fedbn"] = {
+                "loss_history": strategy_metrics.get("round_losses", []),
+                "final_loss": avg_loss,
+                "mean_loss": float(strategy_metrics.get("round_losses", [avg_loss]) and float(sum(strategy_metrics.get("round_losses", [avg_loss])) / max(1, len(strategy_metrics.get("round_losses", [avg_loss]))))),
+                "metrics": final_metrics,
+                "per_client_metrics": per_client_metrics,
+                "per_client_divergences": strategy_metrics.get("divergences", []),
+                "status": "✓ Success"
+            }
+            logger.info(f"  ✓ FedBN completed - Final loss: {avg_loss:.4f} | Per-client metrics: {per_client_metrics}")
+
+        except Exception as e:
+            logger.error(f"  ✗ FedBN failed during run: {e}")
+            results["strategies"]["fedbn"] = {"status": f"✗ Failed: {e}"}
         
     except Exception as e:
         logger.error(f"  ✗ FedBN failed: {e}")
@@ -180,85 +194,93 @@ def run_dataset_benchmark(
     # Strategy 2: Hybrid Personalization
     # ========================================================================
     logger.info("\n🔶 Running Hybrid Personalization (Divergence-Weighted)...")
-    
+
     try:
-        # Create models
+        # Create models and wrap with HybridPersonalizationModel
         if dataset_name == "heart_disease":
             base_model = FedBNHeartDiseaseBaseline(use_batch_norm=True)
-            model = HybridPersonalizationModel(base_model, divergence_metric="l2")
         elif dataset_name == "tcga_brca":
             base_model = FedBNTCGABaseline(use_batch_norm=True)
-            model = HybridPersonalizationModel(base_model, divergence_metric="l2")
         elif dataset_name == "ixi":
             base_model = FedBNIXISegmentation(use_batch_norm=True)
-            model = HybridPersonalizationModel(base_model, divergence_metric="l2")
         else:
             raise ValueError(f"Unknown dataset: {dataset_name}")
-        
-        # Initialize Hybrid strategy
+
+        model = HybridPersonalizationModel(base_model, use_divergence_weighting=True)
+
+        # Initialize Hybrid strategy with divergence weighting
         strategy = HybridFedAvg(
+            training_dataloaders=train_loaders,
             model=model,
-            loss_fn=loss_fn,
-            device=device,
-            server_step_size=1.0,
+            loss=loss_fn,
+            optimizer_class=torch.optim.SGD,
+            learning_rate=0.01,
             num_updates=5,
+            nrounds=num_rounds,
             use_divergence_weighting=True,
+            divergence_metric="l2",
+            device=device,
         )
-        
-        # Train
-        loss_history = []
-        final_metrics = {}
-        
-        for round_idx in range(num_rounds):
-            logger.info(f"  Round {round_idx + 1}/{num_rounds}")
-            
-            # Local training on each client
+
+        # Run full federated training
+        global_model, strategy_metrics = strategy.run()
+
+        # Evaluate final global model on pooled test loader
+        global_model.eval()
+        with torch.no_grad():
+            all_preds = []
+            all_targets = []
+            batch_losses = []
+            for batch_x, batch_y in pooled_test_loader:
+                batch_x = batch_x.to(device)
+                batch_y = batch_y.to(device)
+                preds = global_model(batch_x)
+                loss = loss_fn(preds, batch_y)
+                batch_losses.append(loss.item())
+                all_preds.append(preds.cpu())
+                all_targets.append(batch_y.cpu())
+
+            avg_loss = sum(batch_losses) / max(1, len(batch_losses))
+
+        # Convert tensors to numpy for dataset metric function
+        preds_np = torch.cat(all_preds).detach().cpu().numpy()
+        targets_np = torch.cat(all_targets).detach().cpu().numpy()
+        final_metrics = metric_fn(targets_np, preds_np) if all_preds else {}
+
+        # Evaluate per-client metrics
+        per_client_metrics = {}
+        global_model.eval()
+        with torch.no_grad():
             for client_id in range(num_clients_actual):
-                strategy.client_id = client_id
-                strategy.local_train(train_loaders[client_id])
-            
-            # Aggregate with divergence weighting
-            strategy.aggregate_models(num_clients_actual)
-            
-            # Evaluation
-            model.eval()
-            with torch.no_grad():
-                all_preds = []
-                all_targets = []
-                batch_losses = []
-                
-                for batch_x, batch_y in pooled_test_loader:
+                client_preds = []
+                client_targets = []
+                for batch_x, batch_y in test_loaders[client_id]:
                     batch_x = batch_x.to(device)
                     batch_y = batch_y.to(device)
-                    
-                    preds = model(batch_x)
-                    loss = loss_fn(preds, batch_y)
-                    
-                    batch_losses.append(loss.item())
-                    all_preds.append(preds.cpu())
-                    all_targets.append(batch_y.cpu())
+                    preds = global_model(batch_x)
+                    client_preds.append(preds.cpu().numpy())
+                    client_targets.append(batch_y.cpu().numpy())
                 
-                avg_loss = sum(batch_losses) / len(batch_losses)
-                loss_history.append(avg_loss)
-                logger.info(f"    Loss: {avg_loss:.4f}")
-        
-        # Compute final metrics
-        all_preds = torch.cat(all_preds)
-        all_targets = torch.cat(all_targets)
-        final_metrics = metric_fn(all_preds, all_targets)
-        
+                if client_preds:
+                    client_preds_np = np.concatenate(client_preds, axis=0)
+                    client_targets_np = np.concatenate(client_targets, axis=0)
+                    client_metric = metric_fn(client_targets_np, client_preds_np)
+                    per_client_metrics[client_id] = client_metric
+
         results["strategies"]["hybrid_personalization"] = {
-            "loss_history": loss_history,
-            "final_loss": loss_history[-1],
-            "mean_loss": sum(loss_history) / len(loss_history),
+            "loss_history": strategy_metrics.get("round_losses", []),
+            "final_loss": avg_loss,
+            "mean_loss": float(strategy_metrics.get("round_losses") and float(sum(strategy_metrics.get("round_losses", [avg_loss])) / max(1, len(strategy_metrics.get("round_losses", [avg_loss]))))),
             "metrics": final_metrics,
+            "per_client_metrics": per_client_metrics,
+            "per_client_divergences": strategy_metrics.get("divergences", []),
             "status": "✓ Success"
         }
-        
-        logger.info(f"  ✓ Hybrid completed - Final loss: {loss_history[-1]:.4f}")
-        
+
+        logger.info(f"  ✓ Hybrid completed - Final loss: {avg_loss:.4f} | Per-client metrics: {per_client_metrics}")
+
     except Exception as e:
-        logger.error(f"  ✗ Hybrid failed: {e}")
+        logger.error(f"  ✗ Hybrid failed during run: {e}")
         results["strategies"]["hybrid_personalization"] = {"status": f"✗ Failed: {e}"}
     
     return results

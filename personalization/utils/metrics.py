@@ -138,6 +138,12 @@ def evaluate_per_client_performance(
     for client_id in predictions:
         preds = predictions[client_id]
         true_labels = labels[client_id]
+
+        # Convert torch tensors to numpy if needed
+        if isinstance(preds, torch.Tensor):
+            preds = preds.detach().cpu().numpy()
+        if isinstance(true_labels, torch.Tensor):
+            true_labels = true_labels.detach().cpu().numpy()
         
         if task_type == "classification":
             # Use AUC for binary classification

@@ -104,12 +104,18 @@ def analyze(results):
             ssum = {}
             # Try to get final metrics
             metrics = strat_data.get('metrics') or {}
+            # If metrics is a scalar (e.g., accuracy), normalize to dict
+            if isinstance(metrics, (float, int)):
+                metrics = {'accuracy': metrics}
             # AUC
             auc = get_metric_value(metrics, ['auc', 'AUC', 'auroc'])
             ssum['auc'] = auc
             # Dice
             dice = get_metric_value(metrics, ['dice', 'dice_coef', 'dice_coefficient'])
             ssum['dice'] = dice
+            # Accuracy (fallback for datasets that report accuracy)
+            acc = get_metric_value(metrics, ['accuracy', 'acc', 'accuracy_score'])
+            ssum['accuracy'] = acc
             # Per-client accuracies
             per_client = extract_per_client_metrics(strat_data)
             # If per_client is a dict or list, transform to list of floats
@@ -173,11 +179,12 @@ def render_md(summary, source_file):
             lines.append('')
             continue
         # table header
-        lines.append('| Strategy | AUC | Dice | Per-client mean | Per-client std |')
-        lines.append('|---|---:|---:|---:|---:|')
+        lines.append('| Strategy | AUC | Dice | Accuracy | Per-client mean | Per-client std |')
+        lines.append('|---|---:|---:|---:|---:|---:|')
         for strat, metrics in ds_sum.items():
             auc = metrics.get('auc')
             dice = metrics.get('dice')
+            acc = metrics.get('accuracy')
             pcm = metrics.get('per_client_mean')
             pcs = metrics.get('per_client_std')
             def fmt(x):
@@ -187,7 +194,7 @@ def render_md(summary, source_file):
                     return f'{float(x):.4f}'
                 except Exception:
                     return str(x)
-            lines.append(f'| {strat} | {fmt(auc)} | {fmt(dice)} | {fmt(pcm)} | {fmt(pcs)} |')
+            lines.append(f'| {strat} | {fmt(auc)} | {fmt(dice)} | {fmt(acc)} | {fmt(pcm)} | {fmt(pcs)} |')
         lines.append('')
         # ranking by AUC if available
         ranked = [(s, m) for s,m in ds_sum.items() if m.get('auc') is not None]
