@@ -23,6 +23,75 @@ logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
 logger = logging.getLogger(__name__)
 
 
+def compute_auc_dice(predictions, targets):
+    """
+    Compute AUC and Dice coefficient from predictions and targets.
+    
+    Parameters:
+    -----------
+    predictions : np.ndarray
+        Model predictions (probabilities for binary classification, logits or soft predictions)
+    targets : np.ndarray
+        Ground truth labels (0 or 1 for binary, or class indices)
+        
+    Returns:
+    --------
+    tuple : (auc, dice)
+        AUC score and Dice coefficient (both None if computation fails)
+    """
+    try:
+        from sklearn.metrics import roc_auc_score, f1_score
+        
+        auc = None
+        dice = None
+        
+        # Try to compute AUC (for binary classification)
+        if len(np.unique(targets)) == 2:
+            try:
+                # If predictions are probabilities (0-1), use directly; else convert via sigmoid
+                if predictions.min() >= 0 and predictions.max() <= 1:
+                    probs = predictions.squeeze()
+                else:
+                    probs = 1.0 / (1.0 + np.exp(-predictions.squeeze()))
+                
+                if probs.ndim == 1:
+                    auc = roc_auc_score(targets.squeeze(), probs)
+                else:
+                    # Multi-class, use one-vs-rest
+                    try:
+                        auc = roc_auc_score(targets.squeeze(), probs, multi_class='ovr')
+                    except:
+                        auc = None
+            except Exception as e:
+                logger.debug(f"AUC computation failed: {e}")
+        
+        # Compute Dice coefficient (for binary or multi-class)
+        try:
+            # Convert predictions to binary (threshold 0.5) or class labels
+            if predictions.ndim > 1 and predictions.shape[1] > 1:
+                # Multi-class: argmax
+                pred_labels = np.argmax(predictions, axis=1)
+            else:
+                # Binary: threshold at 0.5
+                pred_labels = (predictions.squeeze() > 0.5).astype(int)
+            
+            target_labels = targets.squeeze()
+            
+            # Dice = 2 * TP / (2 * TP + FP + FN)
+            # Equivalent to F1 score for binary classification
+            dice = f1_score(target_labels, pred_labels, average='binary' if len(np.unique(target_labels)) == 2 else 'weighted', zero_division=0)
+        except Exception as e:
+            logger.debug(f"Dice computation failed: {e}")
+        
+        return auc, dice
+    except ImportError:
+        logger.warning("sklearn not available for AUC/Dice computation")
+        return None, None
+    except Exception as e:
+        logger.warning(f"Error computing AUC/Dice: {e}")
+        return None, None
+
+
 def run_dataset_benchmark(
     dataset_name: str,
     num_rounds: int = 5,
@@ -150,9 +219,14 @@ def run_dataset_benchmark(
             preds_np = torch.cat(all_preds).detach().cpu().numpy()
             targets_np = torch.cat(all_targets).detach().cpu().numpy()
             final_metrics = metric_fn(targets_np, preds_np) if all_preds else {}
+            
+            # Compute AUC and Dice
+            auc, dice = compute_auc_dice(preds_np, targets_np)
 
             # Evaluate per-client metrics
             per_client_metrics = {}
+            per_client_auc = {}
+            per_client_dice = {}
             global_model.eval()
             with torch.no_grad():
                 for client_id in range(num_clients_actual):
@@ -170,13 +244,22 @@ def run_dataset_benchmark(
                         client_targets_np = np.concatenate(client_targets, axis=0)
                         client_metric = metric_fn(client_targets_np, client_preds_np)
                         per_client_metrics[client_id] = client_metric
+                        
+                        # Compute AUC and Dice per client
+                        client_auc, client_dice = compute_auc_dice(client_preds_np, client_targets_np)
+                        per_client_auc[client_id] = client_auc
+                        per_client_dice[client_id] = client_dice
 
             results["strategies"]["fedbn"] = {
                 "loss_history": strategy_metrics.get("round_losses", []),
                 "final_loss": avg_loss,
                 "mean_loss": float(strategy_metrics.get("round_losses", [avg_loss]) and float(sum(strategy_metrics.get("round_losses", [avg_loss])) / max(1, len(strategy_metrics.get("round_losses", [avg_loss]))))),
                 "metrics": final_metrics,
+                "auc": auc,
+                "dice": dice,
                 "per_client_metrics": per_client_metrics,
+                "per_client_auc": per_client_auc,
+                "per_client_dice": per_client_dice,
                 "per_client_divergences": strategy_metrics.get("divergences", []),
                 "status": "✓ Success"
             }
@@ -246,9 +329,14 @@ def run_dataset_benchmark(
         preds_np = torch.cat(all_preds).detach().cpu().numpy()
         targets_np = torch.cat(all_targets).detach().cpu().numpy()
         final_metrics = metric_fn(targets_np, preds_np) if all_preds else {}
+        
+        # Compute AUC and Dice
+        auc, dice = compute_auc_dice(preds_np, targets_np)
 
         # Evaluate per-client metrics
         per_client_metrics = {}
+        per_client_auc = {}
+        per_client_dice = {}
         global_model.eval()
         with torch.no_grad():
             for client_id in range(num_clients_actual):
@@ -266,13 +354,22 @@ def run_dataset_benchmark(
                     client_targets_np = np.concatenate(client_targets, axis=0)
                     client_metric = metric_fn(client_targets_np, client_preds_np)
                     per_client_metrics[client_id] = client_metric
+                    
+                    # Compute AUC and Dice per client
+                    client_auc, client_dice = compute_auc_dice(client_preds_np, client_targets_np)
+                    per_client_auc[client_id] = client_auc
+                    per_client_dice[client_id] = client_dice
 
         results["strategies"]["hybrid_personalization"] = {
             "loss_history": strategy_metrics.get("round_losses", []),
             "final_loss": avg_loss,
             "mean_loss": float(strategy_metrics.get("round_losses") and float(sum(strategy_metrics.get("round_losses", [avg_loss])) / max(1, len(strategy_metrics.get("round_losses", [avg_loss]))))),
             "metrics": final_metrics,
+            "auc": auc,
+            "dice": dice,
             "per_client_metrics": per_client_metrics,
+            "per_client_auc": per_client_auc,
+            "per_client_dice": per_client_dice,
             "per_client_divergences": strategy_metrics.get("divergences", []),
             "status": "✓ Success"
         }

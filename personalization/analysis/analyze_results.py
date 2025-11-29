@@ -3,7 +3,7 @@ Analyze benchmark result JSON files and compare personalization methods.
 
 Outputs:
  - /tmp/personalization_analysis.json : machine-readable summary
- - personalization/benchmarks/analysis_report.md : human-readable report
+ - personalization/analysis/analysis_report.md : human-readable report
 
 The script searches for result files in /tmp and in the repository. It is robust
 against missing per-client metrics and will report what is available.
@@ -108,10 +108,10 @@ def analyze(results):
             if isinstance(metrics, (float, int)):
                 metrics = {'accuracy': metrics}
             # AUC
-            auc = get_metric_value(metrics, ['auc', 'AUC', 'auroc'])
+            auc = strat_data.get('auc') or get_metric_value(metrics, ['auc', 'AUC', 'auroc'])
             ssum['auc'] = auc
             # Dice
-            dice = get_metric_value(metrics, ['dice', 'dice_coef', 'dice_coefficient'])
+            dice = strat_data.get('dice') or get_metric_value(metrics, ['dice', 'dice_coef', 'dice_coefficient'])
             ssum['dice'] = dice
             # Accuracy (fallback for datasets that report accuracy)
             acc = get_metric_value(metrics, ['accuracy', 'acc', 'accuracy_score'])
